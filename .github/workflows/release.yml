@@ -1,0 +1,49 @@
+name: Publish iPa Version
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Download this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA" | tar xzf - --strip-components=1
+
+      - name: Build both framework targets
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update -qq
+          sudo apt-get install -y --no-install-recommends mono-devel zip
+          ./build.sh
+
+      - name: Publish DLLs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/.*const string Version = "\([^"]*\)";/\1/p' src/Product.cs)
+          name=$(sed -n 's/.*const string Name = "\([^"]*\)";/\1/p' src/Product.cs)
+          test -n "$version" && test -n "$name"
+          tag="v$version.$GITHUB_RUN_NUMBER"
+          # GitHub normalizes spaces in asset URLs. Keep the display labels and ZIP entries intact.
+          files=()
+          for suffix in " 4.plugin.dll" " 2.plugin.dll" .zip; do
+            asset="${name// /.}${suffix// /.}"
+            cp "dist/$name$suffix" "dist/$asset"
+            files+=("dist/$asset#$name$suffix")
+          done
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$tag" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$tag" "${files[@]}" --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" --title "$name $tag" \
+              --notes "Fiddler Classic 选 $name 4.plugin.dll，旧版 Fiddler 2 选 $name 2.plugin.dll。ZIP 包含两个版本，只安装一份。"
+          fi
